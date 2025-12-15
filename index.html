@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+
+
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>All Zmanim Calculator — Made by a frum yid</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }
+</style>
+</head>
+<meta name="google-site-verification" content="V7SfHJZySx4tcjdL91L1bXth8n-iCUYgM0y3_dTAU1M" />
+<body class="bg-gradient-to-br from-blue-50 to-blue-200 min-h-screen flex items-center justify-center p-6">
+  <div class="w-full max-w-4xl bg-white rounded-2xl shadow-xl p-6">
+    <div class="flex items-center justify-between mb-4">
+      <div>
+        <p class="text-sm text-gray-600">Made by a frum yid</p>
+        <h1 class="text-2xl font-bold">🔯 All Zmanim Calculator</h1>
+        <p class="text-sm text-gray-500">Type neighbourhood, city, or place (e.g., "Boro Park", "Lakewood NJ", "Golders Green")</p>
+<p class="text-lg font-bold text-gray-700 mb-2">Made by a frum yid</p>
+      </div>
+      <div class="text-right text-xs text-gray-500">
+        <div>Times shown in <strong>UTC</strong> and <strong>your browser local time</strong>.</div>
+        <div class="mt-1">Accurate target-location timezone requires a timezone DB lookup (optional add-on).</div>
+      </div>
+    </div>
+
+    <form id="form" class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+      <div class="md:col-span-2">
+        <label class="block text-left text-sm font-medium">Location</label>
+        <input id="location" class="w-full border rounded-lg p-2" placeholder="e.g., Williamsburg, Crown Heights, Lakewood" required />
+      </div>
+      <div>
+        <label class="block text-left text-sm font-medium">Date</label>
+        <input id="date" type="date" class="w-full border rounded-lg p-2" required />
+      </div>
+
+      <div class="md:col-span-3 flex gap-2 mt-1">
+        <button id="calc" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Calculate All Zmanim</button>
+        <button id="clear" type="button" class="px-4 py-2 bg-gray-200 rounded-lg">Clear</button>
+        <button id="toggleLocal" type="button" class="px-4 py-2 bg-green-200 rounded-lg">Toggle Browser-Local Times</button>
+      </div>
+    </form>
+
+    <div id="status" class="text-sm text-gray-600 mb-3"></div>
+
+    <div id="results" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+
+    <div class="mt-4 text-xs text-gray-500">
+      <p>Notes: minute-based alos/tzeis (e.g. "Alos 72 min") are shown alongside degree-based opinions (e.g. "Alos 16.1°"). Rabbeinu Tam is shown both as the traditional minute-offset options and as the astronomical angle (~4.833° below horizon).</p>
+    </div>
+  </div>
+
+<script>
+/* =====================
+   Utility & astronomy helpers
+   ===================== */
+
+function toRad(d){ return d*Math.PI/180; }
+function toDeg(r){ return r*180/Math.PI; }
+
+// Calculate day of year (1..365/366)
+function dayOfYear(date){
+  const start = new Date(Date.UTC(date.getFullYear(),0,0));
+  return Math.floor((date - start)/86400000);
+}
+
+// Basic NOAA-ish solar routine adapted for arbitrary zenith angle
+// Returns time in decimal hours UTC
+function calcSunEventUTC(lat, lon, date, zenithDeg, isSunrise){
+  // date is a Date object (local or UTC) — we need the year-day
+  const N = dayOfYear(new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())));
+  // approximate fractional day at 0h UT use N
+  const lngHour = lon/15;
+  const t = isSunrise ? N + ((6 - lngHour)/24) : N + ((18 - lngHour)/24);
+
+  // Sun's mean anomaly
+  const M = (0.9856 * t) - 3.289;
+
+  // Sun's true longitude
+  let L = M + (1.916 * Math.sin(toRad(M))) + (0.020 * Math.sin(toRad(2*M))) + 282.634;
+  L = (L + 360) % 360;
+
+  // Sun's right ascension
+  let RA = toDeg(Math.atan(0.91764 * Math.tan(toRad(L))));
+  RA = (RA + 360) % 360;
+
+  // RA needs to be in the same quadrant as L
+  const Lquadrant  = Math.floor(L/90)*90;
+  const RAquadrant = Math.floor(RA/90)*90;
+  RA = RA + (Lquadrant - RAquadrant);
+
+  RA = RA/15; // in hours
+
+  // Sun's declination
+  const sinDec = 0.39782 * Math.sin(toRad(L));
+  const cosDec = Math.cos(Math.asin(sinDec));
+
+  const cosLat = Math.cos(toRad(lat));
+  const sinLat = Math.sin(toRad(lat));
+
+  // Cosine of the hour angle
+  const cosH = (Math.cos(toRad(zenithDeg)) - (sinDec * sinLat)) / (cosDec * cosLat);
+
+  if (cosH > 1) return null; // sun never rises (on this date at this location)
+  if (cosH < -1) return null; // sun never sets
+
+  let H;
+  if (isSunrise) {
+    H = 360 - toDeg(Math.acos(cosH));
+  } else {
+    H = toDeg(Math.acos(cosH));
+  }
+  const H_hours = H/15;
+
+  // local mean time
+  const T = H_hours + RA - (0.06571 * t) - 6.622;
+
+  // UT
+  let UT = (T - lngHour) % 24;
+  if (UT < 0) UT += 24;
+
+  return UT; // decimal hours UTC
+}
+
+// convert decimal hours (0..24) UTC to Date object in UTC for the given date
+function decimalHoursToUTCDate(date, decHours){
+  if (decHours === null) return null;
+  const base = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 0,0,0,0));
+  const hrs = Math.floor(decHours);
+  const mins = Math.round((decHours - hrs)*60);
+  base.setUTCHours(hrs, mins, 0, 0);
+  return base;
+}
+
+// formatting helpers
+function formatUTC(dt){
+  if (!dt) return '—';
+  return dt.toISOString().replace('T',' ').slice(0,16)+' UTC';
+}
+function formatLocal(dt){
+  if (!dt) return '—';
+  // convert to browser local display
+  return new Date(dt.getTime()).toLocaleString();
+}
+
+// add minutes
+function addMinutes(date, minutes){
+  if (!date) return null;
+  return new Date(date.getTime() + minutes*60000);
+}
+
+// compute shaos zmaniyos (one hour = day-length/12)
+function shaahZmanit(sunriseDateUTC, sunsetDateUTC){
+  if (!sunriseDateUTC || !sunsetDateUTC) return null;
+  const minutes = (sunsetDateUTC - sunriseDateUTC)/60000;
+  return minutes/12; // minutes per shaah zmanit
+}
+
+/* =====================
+   Zmanim definitions (lots of opinions)
+   We'll compute:
+   - Alos: degrees and minute offsets
+   - Misheyakir degrees
+   - Sunrise/sunset (standard 90.833°)
+   - Chatzos (midday)
+   - Shaos zmaniyos for multiple opinions (Gra, M"A, Chazon Ish-ish)
+   - Sof Zman Shema / Tefillah variants (Gra / M"A)
+   - Mincha Gedola/Mincha Ketana/Plag (both Gra and MA as available)
+   - Plag HaMincha (Gra and MA)
+   - Tzeis multiple opinions (degrees & minute offsets)
+   - Rabbeinu Tam (astronomical angle ~4.833° and minute offsets)
+   ===================== */
+
+async function geocode(location){
+  const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(location)}&limit=1`;
+  const res = await fetch(url, { headers: { "User-Agent": "AllZmanimApp/1.0 (made by a frum yid)" }});
+  const data = await res.json();
+  if (!data || !data.length) return null;
+  return {
+    lat: parseFloat(data[0].lat),
+    lon: parseFloat(data[0].lon),
+    display: data[0].display_name
+  };
+}
+
+function utcDateToLocalString(dateUTC){
+  if (!dateUTC) return '—';
+  return new Date(dateUTC.getTime()).toLocaleString();
+}
+
+/* Main compute function returns an object with many zmanim */
+function computeAllZmanim(lat, lon, date){
+  // We'll compute a set of sun events using various zeniths
+  // Standard sunrise/sunset zenith = 90.833 (90 + 50 arcminutes)
+  const results = {};
+
+  // Standard sunrise & sunset
+  const sunriseUTCdec = calcSunEventUTC(lat, lon, date, 90.833, true);
+  const sunsetUTCdec  = calcSunEventUTC(lat, lon, date, 90.833, false);
+  const sunriseUTC = decimalHoursToUTCDate(date, sunriseUTCdec);
+  const sunsetUTC  = decimalHoursToUTCDate(date, sunsetUTCdec);
+
+  results['Sunrise (netz, 90.833°)'] = sunriseUTC;
+  results['Sunset (shkiah, 90.833°)'] = sunsetUTC;
+
+  // Chatzos (midday) = average of sunrise & sunset in UTC
+  if (sunriseUTC && sunsetUTC){
+    results['Chatzos (midday)'] = new Date((sunriseUTC.getTime() + sunsetUTC.getTime())/2);
+  } else {
+    results['Chatzos (midday)'] = null;
+  }
+
+  // Alos variants (degrees & minute offsets)
+  const alosVariants = [
+    {key:'Alos 16.1° (Chabad/night start spec)', zen: 90+16.1},
+    {key:'Alos 11° (Misheyakir possible)', zen: 90+11},
+    {key:'Alos 7.083° (Misheyakir variant ~7°5\')', zen: 90+7.083},
+    {key:'Alos 6° (Misheyakir 6°)', zen: 90+6},
+    // minute-based offsets relative to sunrise
+    {key:'Alos 120 min before sunrise', minutesBefore: 120},
+    {key:'Alos 96 min before sunrise', minutesBefore: 96},
+    {key:'Alos 90 min before sunrise', minutesBefore: 90},
+    {key:'Alos 72 min before sunrise', minutesBefore: 72}
+  ];
+
+  alosVariants.forEach(v=>{
+    if (v.zen){
+      const dec = calcSunEventUTC(lat, lon, date, v.zen, true);
+      results[v.key] = decimalHoursToUTCDate(date, dec);
+    } else if (v.minutesBefore){
+      results[v.key] = sunriseUTC ? addMinutes(sunriseUTC, -v.minutesBefore) : null;
+    }
+  });
+
+  // Misheyakir degrees (common)
+  const misheyakir = [
+    {key:'Misheyakir 11°', zen: 90+11},
+    {key:'Misheyakir 7.083° (approx 7°5\')', zen: 90+7.083},
+    {key:'Misheyakir 6°', zen: 90+6},
+    {key:'Misheyakir 16.1° (rare)', zen: 90+16.1}
+  ];
+  misheyakir.forEach(v=>{
+    const dec = calcSunEventUTC(lat, lon, date, v.zen, true);
+    results[v.key] = decimalHoursToUTCDate(date, dec);
+  });
+
+  // Tzeis variants (degrees & minute offsets)
+  const tzeisVariants = [
+    {key:'Tzeis 7.083° (~7°5\')', zen: 90+7.083},
+    {key:'Tzeis 6°', zen: 90+6},
+    {key:'Tzeis 16.1°', zen: 90+16.1},
+    {key:'Tzeis 4.833° (Rabbeinu Tam astronomy ~4°50\')', zen: 90+4.833},
+    // minute offsets
+    {key:'Tzeis 42 minutes after sunset', minutesAfter: 42},
+    {key:'Tzeis 72 minutes after sunset', minutesAfter: 72},
+    {key:'Tzeis 90 minutes after sunset', minutesAfter: 90},
+    {key:'Tzeis 96 minutes after sunset', minutesAfter: 96},
+    {key:'Tzeis 120 minutes after sunset', minutesAfter: 120}
+  ];
+  tzeisVariants.forEach(v=>{
+    if (v.zen){
+      const dec = calcSunEventUTC(lat, lon, date, v.zen, false);
+      results[v.key] = decimalHoursToUTCDate(date, dec);
+    } else if (v.minutesAfter){
+      results[v.key] = sunsetUTC ? addMinutes(sunsetUTC, v.minutesAfter) : null;
+    }
+  });
+
+  // Rabbeinu Tam minute-based variants (traditional practice)
+  results['Rabbeinu Tam (72 min after shkiah)'] = sunsetUTC ? addMinutes(sunsetUTC, 72) : null;
+  results['Rabbeinu Tam (90 min after shkiah)'] = sunsetUTC ? addMinutes(sunsetUTC, 90) : null;
+  results['Rabbeinu Tam (96 min after shkiah)'] = sunsetUTC ? addMinutes(sunsetUTC, 96) : null;
+  // Rabbeinu Tam astronomical (sun at ~4.833° below)
+  const rtDec = calcSunEventUTC(lat, lon, date, 90+4.833, false);
+  results['Rabbeinu Tam (astronomical ~4.833°)'] = decimalHoursToUTCDate(date, rtDec);
+
+  // Shaos Zmaniyos (different opinions)
+  const shaah_Gra = sunriseUTC && sunsetUTC ? ((sunsetUTC - sunriseUTC)/3600000)/12 : null; // hours
+  const shaah_minutes_Gra = shaah_Gra ? shaah_Gra*60 : null;
+
+  // Magen Avraham: often uses Alos 72min before sunrise to Tzeis 72min after sunset
+  const ma_alos = results['Alos 72 min before sunrise'];
+  const ma_tzeis = results['Tzeis 72 minutes after sunset'];
+  const shaah_MA = (ma_alos && ma_tzeis) ? ((ma_tzeis - ma_alos)/3600000)/12 : null;
+  const shaah_minutes_MA = shaah_MA ? shaah_MA*60 : null;
+
+  // Chazon Ish style — many variations; include a common minute-based variant (e.g., alos 96, tzeis 96)
+  const ci_alos = results['Alos 96 min before sunrise'];
+  const ci_tzeis = results['Tzeis 96 minutes after sunset'];
+  const shaah_CI = (ci_alos && ci_tzeis) ? ((ci_tzeis - ci_alos)/3600000)/12 : null;
+  const shaah_minutes_CI = shaah_CI ? shaah_CI*60 : null;
+
+  // Sof Zman Shema & Tefillah (example: Gra & MA)
+  // Gra: Sof Zman Shema = sunrise + 3 * shaahGra (i.e., 3 shaos from sunrise)
+  if (shaah_Gra){
+    results['Sof Zman Kriat Shema (Gra)'] = new Date(sunriseUTC.getTime() + 3*shaah_Gra*3600000);
+    results['Sof Zman Tefillah (Gra)'] = new Date(sunriseUTC.getTime() + 4*shaah_Gra*3600000);
+  } else {
+    results['Sof Zman Kriat Shema (Gra)'] = null;
+    results['Sof Zman Tefillah (Gra)'] = null;
+  }
+
+  if (shaah_MA && ma_alos){
+    results['Sof Zman Kriat Shema (M\"A)'] = new Date(ma_alos.getTime() + 3*shaah_MA*3600000);
+    results['Sof Zman Tefillah (M\"A)'] = new Date(ma_alos.getTime() + 4*shaah_MA*3600000);
+  } else {
+    results['Sof Zman Kriat Shema (M\"A)'] = null;
+    results['Sof Zman Tefillah (M\"A)'] = null;
+  }
+
+  // Mincha Gedola / Mincha Ketana / Plag (Gra)
+  if (shaah_Gra && sunriseUTC){
+    results['Mincha Gedola (Gra)'] = new Date(sunriseUTC.getTime() + (6.5*shaah_Gra*3600000));
+    results['Mincha Ketana (Gra)'] = new Date(sunriseUTC.getTime() + (9.5*shaah_Gra*3600000));
+    results['Plag Hamincha (Gra)'] = new Date(sunriseUTC.getTime() + (10.75*shaah_Gra*3600000)); // 10 3/4
+  } else {
+    results['Mincha Gedola (Gra)'] = null;
+    results['Mincha Ketana (Gra)'] = null;
+    results['Plag Hamincha (Gra)'] = null;
+  }
+
+  // For MA (using ma_alos and ma_tzeis)
+  if (shaah_MA && ma_alos){
+    results['Mincha Gedola (M\"A)'] = new Date(ma_alos.getTime() + (6.5*shaah_MA*3600000));
+    results['Mincha Ketana (M\"A)'] = new Date(ma_alos.getTime() + (9.5*shaah_MA*3600000));
+    results['Plag Hamincha (M\"A)'] = new Date(ma_alos.getTime() + (10.75*shaah_MA*3600000));
+  } else {
+    results['Mincha Gedola (M\"A)'] = null;
+    results['Mincha Ketana (M\"A)'] = null;
+    results['Plag Hamincha (M\"A)'] = null;
+  }
+
+  // Additional outputs and cross-checks
+  results['_internal'] = {
+    shaah_minutes_Gra: shaah_minutes_Gra,
+    shaah_minutes_MA: shaah_minutes_MA,
+    shaah_minutes_CI: shaah_minutes_CI
+  };
+
+  return results;
+}
+
+/* =====================
+   UI & wiring
+   ===================== */
+
+const form = document.getElementById('form');
+const locInput = document.getElementById('location');
+const dateInput = document.getElementById('date');
+const calcBtn = document.getElementById('calc');
+const clearBtn = document.getElementById('clear');
+const resultsDiv = document.getElementById('results');
+const statusDiv = document.getElementById('status');
+const toggleLocalBtn = document.getElementById('toggleLocal');
+
+let showLocal = true;
+
+toggleLocalBtn.addEventListener('click', ()=>{
+  showLocal = !showLocal;
+  toggleLocalBtn.textContent = showLocal ? 'Toggle Browser-Local Times' : 'Toggle UTC-only';
+});
+
+clearBtn.addEventListener('click', ()=>{
+  locInput.value = '';
+  dateInput.value = '';
+  resultsDiv.innerHTML = '';
+  statusDiv.textContent = '';
+});
+
+form.addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const location = locInput.value.trim();
+  const dateVal = dateInput.value;
+  if (!location || !dateVal){
+    statusDiv.textContent = 'Please enter a location and date.';
+    return;
+  }
+  statusDiv.textContent = 'Geocoding location...';
+  resultsDiv.innerHTML = '';
+  try{
+    const geo = await geocode(location);
+    if (!geo){
+      statusDiv.textContent = 'Location not found. Try a different name or be more specific.';
+      return;
+    }
+    statusDiv.textContent = `Found: ${geo.display} — computing zmanim...`;
+
+    const date = new Date(dateVal + 'T00:00:00Z'); // interpret as UTC date baseline
+    const z = computeAllZmanim(geo.lat, geo.lon, date);
+
+    // Build display card
+    const leftCol = document.createElement('div');
+    leftCol.className = 'bg-gray-50 p-4 rounded-lg';
+
+    const rightCol = document.createElement('div');
+    rightCol.className = 'bg-gray-50 p-4 rounded-lg';
+
+    let leftHTML = `<h2 class="font-semibold mb-2">Location</h2>
+      <div class="text-sm text-gray-700 mb-3">📍 ${geo.display}<br>Lat: ${geo.lat.toFixed(5)}, Lon: ${geo.lon.toFixed(5)}</div>
+      <h3 class="font-semibold mb-1">Core</h3>`;
+
+    // Core items
+    const coreKeys = ['Sunrise (netz, 90.833°)','Sunset (shkiah, 90.833°)','Chatzos (midday)'];
+    coreKeys.forEach(k=>{
+      const dt = z[k];
+      leftHTML += `<div class="mb-1"><strong>${k}:</strong><br>${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    leftHTML += `<hr class="my-2"><h3 class="font-semibold mb-1">Alos / Misheyakir</h3>`;
+    ['Alos 16.1° (Chabad/night start spec)','Alos 11° (Misheyakir possible)','Alos 7.083° (Misheyakir variant ~7°5\')','Alos 6° (Misheyakir 6°)','Alos 120 min before sunrise','Alos 96 min before sunrise','Alos 90 min before sunrise','Alos 72 min before sunrise'].forEach(k=>{
+      const dt = z[k];
+      leftHTML += `<div class="mb-1"><strong>${k}:</strong> ${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    leftHTML += `<hr class="my-2"><h3 class="font-semibold mb-1">Misheyakir</h3>`;
+    ['Misheyakir 11°','Misheyakir 7.083° (approx 7°5\')','Misheyakir 6°','Misheyakir 16.1° (rare)'].forEach(k=>{
+      const dt = z[k];
+      leftHTML += `<div class="mb-1"><strong>${k}:</strong> ${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    leftCol.innerHTML = leftHTML;
+
+    // Right column: tzeis, rabbeinu tam, shaos, shema, mincha, plag
+    let rightHTML = `<h3 class="font-semibold mb-1">Tzeis / Rabbeinu Tam</h3>`;
+    ['Tzeis 7.083° (~7°5\')','Tzeis 6°','Tzeis 16.1°','Tzeis 4.833° (Rabbeinu Tam astronomy ~4°50\')','Tzeis 42 minutes after sunset','Tzeis 72 minutes after sunset','Tzeis 90 minutes after sunset','Tzeis 96 minutes after sunset','Tzeis 120 minutes after sunset','Rabbeinu Tam (72 min after shkiah)','Rabbeinu Tam (90 min after shkiah)','Rabbeinu Tam (96 min after shkiah)','Rabbeinu Tam (astronomical ~4.833°)'].forEach(k=>{
+      const dt = z[k];
+      rightHTML += `<div class="mb-1"><strong>${k}:</strong> ${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    rightHTML += `<hr class="my-2"><h3 class="font-semibold mb-1">Shaos Zmaniyos & Sof Zmanim</h3>`;
+
+    const shaMinutesG = z._internal.shaah_minutes_Gra;
+    const shaMinutesMA = z._internal.shaah_minutes_MA;
+    const shaMinutesCI = z._internal.shaah_minutes_CI;
+
+    rightHTML += `<div class="mb-1"><strong>Shaah Zmanit (Gra):</strong> ${shaMinutesG ? shaMinutesG.toFixed(2)+' minutes' : '—'}</div>`;
+    rightHTML += `<div class="mb-1"><strong>Shaah Zmanit (M\"A):</strong> ${shaMinutesMA ? shaMinutesMA.toFixed(2)+' minutes' : '—'}</div>`;
+    rightHTML += `<div class="mb-1"><strong>Shaah Zmanit (Chazon Ish-ish):</strong> ${shaMinutesCI ? shaMinutesCI.toFixed(2)+' minutes' : '—'}</div>`;
+
+    ['Sof Zman Kriat Shema (Gra)','Sof Zman Tefillah (Gra)','Sof Zman Kriat Shema (M\"A)','Sof Zman Tefillah (M\"A)'].forEach(k=>{
+      const dt = z[k];
+      rightHTML += `<div class="mb-1"><strong>${k}:</strong> ${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    rightHTML += `<hr class="my-2"><h3 class="font-semibold mb-1">Mincha & Plag</h3>`;
+    ['Mincha Gedola (Gra)','Mincha Ketana (Gra)','Plag Hamincha (Gra)','Mincha Gedola (M\"A)','Mincha Ketana (M\"A)','Plag Hamincha (M\"A)'].forEach(k=>{
+      const dt = z[k];
+      rightHTML += `<div class="mb-1"><strong>${k}:</strong> ${dt ? formatUTC(dt) : '—'} ${showLocal && dt ? '<br>'+formatLocal(dt) : ''}</div>`;
+    });
+
+    rightCol.innerHTML = rightHTML;
+
+    resultsDiv.appendChild(leftCol);
+    resultsDiv.appendChild(rightCol);
+
+    statusDiv.textContent = 'Done. Scroll to see all zmanim.';
+  }catch(err){
+    console.error(err);
+    statusDiv.textContent = 'Error computing zmanim. See console for details.';
+  }
+});
+</script>
+</body>
+</html>
